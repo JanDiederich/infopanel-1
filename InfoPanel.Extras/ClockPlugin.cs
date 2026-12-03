@@ -1,4 +1,5 @@
-﻿using InfoPanel.Plugins;
+﻿using System.Globalization;
+using InfoPanel.Plugins;
 using InfoPanel.Plugins.Graphics;
 using SkiaSharp;
 
@@ -6,8 +7,12 @@ namespace InfoPanel.Extras
 {
     public class ClockPlugin() : BasePlugin("clock-plugin", "Clock",
         "Returns clock sensors and an analog clock image for custom styling with gauges and image overlays."),
-        IPluginImageProvider
+        IPluginImageProvider,
+        IPluginConfigurable
     {
+        private const double LineThicknessMin = 0.2;
+        private const double LineThicknessMax = 3.0;
+
         private static SKPaint _faceStroke;
         private static SKPaint _minorTickPaint;
         private static SKPaint _majorTickPaint;
@@ -36,12 +41,15 @@ namespace InfoPanel.Extras
         private readonly PluginSensor _24hourSensor = new("24 Hour", 0, "");
         private readonly PluginSensor _minuteSensor = new("Minute", 0, "");
         private readonly PluginSensor _secondSensor = new("Second", 0, "");
-        private readonly PluginText _analogClockSensor = new("analog-clock", "Analog Clock", "plugin-image://clock-plugin/analog-clock");
+
+        private readonly PluginText _analogClockSensor =
+            new("analog-clock", "Analog Clock", "plugin-image://clock-plugin/analog-clock");
 
         private readonly PluginSensor _pmSensor = new("PM", 0, "");
 
         private const string AnalogClockImageId = "analog-clock";
         private IPluginImageWriter? _analogClockImageWriter;
+        private double _lineThickness = 1.0;
 
         public IReadOnlyList<PluginImageDescriptor> ImageDescriptors { get; } =
         [
@@ -50,6 +58,42 @@ namespace InfoPanel.Extras
 
         public override string? ConfigFilePath => null;
         public override TimeSpan UpdateInterval => TimeSpan.FromSeconds(0);
+        public IReadOnlyList<PluginConfigProperty> ConfigProperties =>
+        [
+            new()
+            {
+                Key = "LineThickness",
+                DisplayName = "Line Thickness",
+                Description = "Scales the thickness of the analog clock ring, ticks, and hands.",
+                Type = PluginConfigType.Double,
+                Value = _lineThickness,
+                MinValue = LineThicknessMin,
+                MaxValue = LineThicknessMax,
+                Step = 0.1
+            }
+        ];
+
+        public void ApplyConfig(string key, object? value)
+        {
+            if (key != "LineThickness")
+            {
+                return;
+            }
+
+            var parsed = value switch
+            {
+                double d => d,
+                float f => f,
+                decimal m => (double)m,
+                int i => i,
+                long l => l,
+                _ => double.TryParse(value?.ToString(), CultureInfo.InvariantCulture, out var fallback)
+                    ? fallback
+                    : _lineThickness
+            };
+
+            _lineThickness = Math.Clamp(parsed, LineThicknessMin, LineThicknessMax);
+        }
 
         public override void Initialize()
         {
@@ -121,7 +165,7 @@ namespace InfoPanel.Extras
             var cy = height / 2f;
             var radius = MathF.Min(width, height) * 0.46f;
 
-            InitPaint(radius);
+            InitPaint(radius, (float)_lineThickness);
 
             canvas.DrawCircle(cx, cy, radius, _faceStroke);
 
@@ -174,14 +218,14 @@ namespace InfoPanel.Extras
             }
         }
 
-        private static void InitPaint(float radius)
+        private static void InitPaint(float radius, float lineThickness)
         {
             _faceStroke = new SKPaint
             {
                 Color = new SKColor(240, 240, 240, 255),
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = radius * 0.045f
+                StrokeWidth = radius * 0.045f * lineThickness
             };
 
             _majorTickPaint = new SKPaint
@@ -190,7 +234,7 @@ namespace InfoPanel.Extras
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
                 StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.035f
+                StrokeWidth = radius * 0.035f * lineThickness
             };
             _minorTickPaint = new SKPaint
             {
@@ -198,7 +242,7 @@ namespace InfoPanel.Extras
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
                 StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.015f
+                StrokeWidth = radius * 0.015f * lineThickness
             };
 
             _numberFont = new SKFont(SKTypeface.Default, radius * 0.18f);
@@ -208,7 +252,7 @@ namespace InfoPanel.Extras
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
                 StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.06f
+                StrokeWidth = radius * 0.06f * lineThickness
             };
             _minuteHandPaint = new SKPaint
             {
@@ -216,7 +260,7 @@ namespace InfoPanel.Extras
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
                 StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.04f
+                StrokeWidth = radius * 0.04f * lineThickness
             };
             _secondHandPaint = new SKPaint
             {
@@ -224,7 +268,7 @@ namespace InfoPanel.Extras
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke,
                 StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.02f
+                StrokeWidth = radius * 0.02f * lineThickness
             };
         }
 
