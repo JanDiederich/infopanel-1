@@ -1,6 +1,9 @@
 ﻿using System.Globalization;
+using System.ComponentModel;
+using System.Diagnostics;
 using InfoPanel.Plugins;
 using InfoPanel.Plugins.Graphics;
+using Serilog;
 using SkiaSharp;
 
 namespace InfoPanel.Extras
@@ -10,8 +13,12 @@ namespace InfoPanel.Extras
         IPluginImageProvider,
         IPluginConfigurable
     {
+        private static readonly ILogger Logger = Log.ForContext<ClockPlugin>();
         private const double LineThicknessMin = 0.2;
         private const double LineThicknessMax = 3.0;
+
+        private const string LineThicknessKey = "LineThickness";
+        private const string SyncClockOnStartupKey = "SyncClockOnStartup";
 
         private static SKPaint _faceStroke;
         private static SKPaint _minorTickPaint;
@@ -50,6 +57,18 @@ namespace InfoPanel.Extras
         private const string AnalogClockImageId = "analog-clock";
         private IPluginImageWriter? _analogClockImageWriter;
         private double _lineThickness = 1.0;
+        private bool _syncClockOnStartup;
+        private bool _startupSyncAttempted;
+        private bool _startupWindowOpen = true;
+
+        /// <summary>
+        /// Represents a command to synchronize the system clock, including the command's file name, arguments, and a descriptive name.
+        /// This is used to attempt clock synchronization on startup for different operating systems.
+        /// </summary>
+        /// <param name="FileName">The name of the executable file to run.</param>
+        /// <param name="Arguments">The arguments to pass to the executable file.</param>
+        /// <param name="Name">A descriptive name for the command.</param>
+        private readonly record struct SyncCommand(string FileName, string Arguments, string Name);
 
         public IReadOnlyList<PluginImageDescriptor> ImageDescriptors { get; } =
         [
@@ -62,7 +81,7 @@ namespace InfoPanel.Extras
         [
             new()
             {
-                Key = "LineThickness",
+                Key = LineThicknessKey,
                 DisplayName = "Line Thickness",
                 Description = "Scales the thickness of the analog clock ring, ticks, and hands.",
                 Type = PluginConfigType.Double,
@@ -70,33 +89,55 @@ namespace InfoPanel.Extras
                 MinValue = LineThicknessMin,
                 MaxValue = LineThicknessMax,
                 Step = 0.1
+            },
+            new()
+            {
+                Key = SyncClockOnStartupKey,
+                DisplayName = "Sync Clock On Startup",
+                Description = "Synchronizes system time once when the plugin starts using the operating system method. May require elevated rights.",
+                Type = PluginConfigType.Boolean,
+                Value = _syncClockOnStartup
             }
         ];
 
         public void ApplyConfig(string key, object? value)
         {
-            if (key != "LineThickness")
+            switch (key)
             {
-                return;
+                case LineThicknessKey:
+                {
+                    var parsed = value switch
+                    {
+                        double d => d,
+                        float f => f,
+                        decimal m => (double)m,
+                        int i => i,
+                        long l => l,
+                        _ => double.TryParse(value?.ToString(), CultureInfo.InvariantCulture, out var fallback)
+                            ? fallback
+                            : _lineThickness
+                    };
+                    _lineThickness = Math.Clamp(parsed, LineThicknessMin, LineThicknessMax);
+                }
+                    break;
+                case SyncClockOnStartupKey:
+                {
+                    _syncClockOnStartup = value switch
+                    {
+                        bool b => b,
+                        _ => bool.TryParse(value?.ToString(), out var parsed) && parsed
+                    };
+                    TrySyncClockOnStartup();
+                }
+                    break;
             }
-
-            var parsed = value switch
-            {
-                double d => d,
-                float f => f,
-                decimal m => (double)m,
-                int i => i,
-                long l => l,
-                _ => double.TryParse(value?.ToString(), CultureInfo.InvariantCulture, out var fallback)
-                    ? fallback
-                    : _lineThickness
-            };
-
-            _lineThickness = Math.Clamp(parsed, LineThicknessMin, LineThicknessMax);
         }
 
         public override void Initialize()
         {
+            _startupSyncAttempted = false;
+            _startupWindowOpen = true;
+            TrySyncClockOnStartup();
         }
 
         public override void Load(List<IPluginContainer> containers)
@@ -117,8 +158,155 @@ namespace InfoPanel.Extras
         {
         }
 
+        private void TrySyncClockOnStartup()
+        {
+            if (_startupSyncAttempted || !_syncClockOnStartup || !_startupWindowOpen)
+            {
+                return;
+            }
+
+            _startupSyncAttempted = true;
+
+            try
+            {
+                var commands = GetSyncCommandCandidates();
+                if (commands.Count == 0)
+                {
+                    Logger.Warning("Clock startup sync: no command configured for this operating system: {Platform}.",
+                        Environment.OSVersion.Platform);
+                    return;
+                }
+
+                foreach (var command in commands)
+                {
+                    var result = TryRunSyncCommand(command, out var output);
+                    switch (result)
+                    {
+                        case SyncRunResult.Success:
+                            Logger.Information("Clock startup sync completed successfully via {Command}.",
+                                command.Name);
+                            return;
+                        case SyncRunResult.CommandMissing:
+                            Logger.Debug("Clock startup sync command not available: {Command}", command.Name);
+                            continue;
+                        case SyncRunResult.Timeout:
+                            Logger.Warning("Clock startup sync timed out for {Command}.", command.Name);
+                            continue;
+                        case SyncRunResult.Failed:
+                            Logger.Warning(
+                                "Clock startup sync failed for {Command} (likely missing elevated rights). Message={Message}",
+                                command.Name, output.Trim());
+                            continue;
+                        default:
+                            Logger.Error("Clock startup sync failed for {Command} with unknown result: {Result}.",
+                                command.Name, result);
+                            return;
+                    }
+                }
+
+                Logger.Warning("Clock startup sync could not be completed with any available OS command.");
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning(ex, "Clock startup sync failed unexpectedly.");
+            }
+        }
+
+        private enum SyncRunResult
+        {
+            Success,
+            Failed,
+            CommandMissing,
+            Timeout
+        }
+
+        private static SyncRunResult TryRunSyncCommand(SyncCommand command, out string output)
+        {
+            output = string.Empty;
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = command.FileName,
+                    Arguments = command.Arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+
+                using var process = Process.Start(startInfo);
+                if (process == null)
+                {
+                    output = "Process failed to start.";
+                    return SyncRunResult.Failed;
+                }
+
+                process.WaitForExit(10_000);
+                if (!process.HasExited)
+                {
+                    try
+                    {
+                        process.Kill(true);
+                    }
+                    catch
+                    {
+                    }
+
+                    output = "Process timed out.";
+                    return SyncRunResult.Timeout;
+                }
+
+                var stderr = process.StandardError.ReadToEnd();
+                var stdout = process.StandardOutput.ReadToEnd();
+                output = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                return process.ExitCode == 0 ? SyncRunResult.Success : SyncRunResult.Failed;
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
+            {
+                output = ex.Message;
+                return SyncRunResult.CommandMissing;
+            }
+            catch (Exception ex)
+            {
+                output = ex.Message;
+                return SyncRunResult.Failed;
+            }
+        }
+
+        private static IReadOnlyList<SyncCommand> GetSyncCommandCandidates()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return [new SyncCommand("w32tm", "/resync", "w32tm /resync")];
+            }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                return
+                [
+                    new SyncCommand("sntp", "-sS time.apple.com", "sntp -sS time.apple.com"),
+                    new SyncCommand("systemsetup", "-setusingnetworktime on", "systemsetup -setusingnetworktime on")
+                ];
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                return
+                [
+                    new SyncCommand("timedatectl", "set-ntp true", "timedatectl set-ntp true"),
+                    new SyncCommand("chronyc", "makestep", "chronyc makestep"),
+                    new SyncCommand("ntpdate", "-u pool.ntp.org", "ntpdate -u pool.ntp.org")
+                ];
+            }
+
+            return [];
+        }
+
         public override void Update()
         {
+            _startupWindowOpen = false;
+
             var now = DateTime.Now;
 
             _daySensor.Value = now.Day;
