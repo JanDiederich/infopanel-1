@@ -53,6 +53,9 @@
                 <ToggleButton Margin="5,0,0,0" IsChecked="{Binding GlowEnabled}" Click="GlowToggle_Click">
                     <ui:SymbolIcon Symbol="WeatherMoon20" ToolTip="Glow effect" />
                 </ToggleButton>
+                <ToggleButton Margin="5,0,0,0" IsChecked="{Binding XorTextBackground}">
+                    <TextBlock FontWeight="SemiBold" Text="XOR" ToolTip="Invert text against background (white over black, black over white)" />
+                </ToggleButton>
             </StackPanel>
 
             <Grid Margin="0,10,0,0">

@@ -178,7 +178,11 @@ namespace InfoPanel.Drawing
             Canvas.Restore();
         }
 
-        public void DrawString(string text, string fontName, string fontStyle, int fontSize, string color, int x, int y, bool rightAlign = false, bool centerAlign = false, bool bold = false, bool italic = false, bool underline = false, bool strikeout = false, bool wrap = false, bool ellipsis = true, int width = 0, int height = 0, int glowRadius = 0, string? glowColor = null, string? glowBlendMode = null, int rotation = 0)
+        public void DrawString(string text, string fontName, string fontStyle, int fontSize, string color, int x, int y,
+            bool rightAlign = false, bool centerAlign = false, bool bold = false, bool italic = false,
+            bool underline = false, bool strikeout = false, bool wrap = false, bool ellipsis = true, int width = 0,
+            int height = 0, int glowRadius = 0, string? glowColor = null, string? glowBlendMode = null,
+            int rotation = 0, bool xorTextBackground = false)
         {
             if (string.IsNullOrEmpty(text))
                 return;
@@ -201,6 +205,18 @@ namespace InfoPanel.Drawing
                     centerY = y + (height > 0 ? height / 2 : (int)(measuredHeight / 2));
                 }
                 Canvas.RotateDegrees(rotation, centerX, centerY);
+            }
+
+            if (xorTextBackground)
+            {
+                // Difference + white source inverts destination colors only where glyphs are drawn.
+                using var xorPaint = new SKPaint { BlendMode = SKBlendMode.Difference };
+                Canvas.SaveLayer(xorPaint);
+                DrawStringCore(text, fontName, fontStyle, fontSize, "#FFFFFF", x, y, rightAlign, centerAlign, bold,
+                    italic, underline, strikeout, wrap, ellipsis, width);
+                Canvas.Restore();
+                Canvas.Restore();
+                return;
             }
 
             if (glowRadius > 0)

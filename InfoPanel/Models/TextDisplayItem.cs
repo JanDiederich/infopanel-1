@@ -145,6 +145,9 @@ namespace InfoPanel.Models
         [ObservableProperty]
         private bool _glowEnabled = false;
 
+        [ObservableProperty]
+        private bool _xorTextBackground = false;
+
         private int _glowRadius = 8;
         public int GlowRadius
         {
@@ -158,6 +161,22 @@ namespace InfoPanel.Models
         /// <summary>Skia blend mode when compositing the glow layer (e.g. SrcOver, Screen, Plus). Default SrcOver = normal.</summary>
         [ObservableProperty]
         private string _glowBlendMode = "SrcOver";
+
+        partial void OnGlowEnabledChanged(bool value)
+        {
+            if (value && XorTextBackground)
+            {
+                XorTextBackground = false;
+            }
+        }
+
+        partial void OnXorTextBackgroundChanged(bool value)
+        {
+            if (value && GlowEnabled)
+            {
+                GlowEnabled = false;
+            }
+        }
 
         public TextDisplayItem()
         {
