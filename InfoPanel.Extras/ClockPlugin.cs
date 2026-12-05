@@ -8,6 +8,89 @@ using SkiaSharp;
 
 namespace InfoPanel.Extras
 {
+    internal sealed class ClockPaint
+    {
+        /* None of these fields are used before UpdatePaint is called,
+        so we can use the null-forgiving operator to avoid nullable warnings. */
+        internal SKPaint _faceStroke = null!;
+        internal SKPaint _minorTickPaint = null!;
+        internal SKPaint _majorTickPaint = null!;
+
+        internal static readonly SKPaint _numberPaint = new()
+        {
+            Color = new SKColor(250, 250, 250, 255),
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+
+        internal SKPaint _hourHandPaint = null!;
+        internal SKPaint _minuteHandPaint = null!;
+        internal SKPaint _secondHandPaint = null!;
+
+        internal static readonly SKPaint _centerDotPaint = new()
+        {
+            Color = new SKColor(255, 87, 87, 255),
+            IsAntialias = true,
+            Style = SKPaintStyle.Fill
+        };
+        
+        internal SKFont _numberFont = null!;
+        
+        internal void UpdatePaint(float radius, float lineThickness)
+        {
+            _faceStroke = new SKPaint
+            {
+                Color = new SKColor(240, 240, 240, 255),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = radius * 0.045f * lineThickness
+            };
+
+            _majorTickPaint = new SKPaint
+            {
+                Color = new SKColor(240, 240, 240, 255),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = radius * 0.035f * lineThickness
+            };
+            _minorTickPaint = new SKPaint
+            {
+                Color = new SKColor(210, 210, 210, 220),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = radius * 0.015f * lineThickness
+            };
+
+            _numberFont = new SKFont(SKTypeface.Default, radius * 0.18f);
+            _hourHandPaint = new SKPaint
+            {
+                Color = new SKColor(245, 245, 245, 255),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = radius * 0.06f * lineThickness
+            };
+            _minuteHandPaint = new SKPaint
+            {
+                Color = new SKColor(235, 235, 235, 255),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = radius * 0.04f * lineThickness
+            };
+            _secondHandPaint = new SKPaint
+            {
+                Color = new SKColor(255, 87, 87, 255),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeWidth = radius * 0.02f * lineThickness
+            };
+        }
+    }
+
     public class ClockPlugin() : BasePlugin("clock-plugin", "Clock",
         "Returns clock sensors and an analog clock image for custom styling with gauges and image overlays."),
         IPluginImageProvider,
@@ -20,25 +103,7 @@ namespace InfoPanel.Extras
         private const string LineThicknessKey = "LineThickness";
         private const string SyncClockOnStartupKey = "SyncClockOnStartup";
 
-        private static SKPaint _faceStroke;
-        private static SKPaint _minorTickPaint;
-        private static SKPaint _majorTickPaint;
-        private static readonly SKPaint _numberPaint = new()
-        {
-            Color = new SKColor(250, 250, 250, 255),
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
-        private static SKFont _numberFont;
-        private static SKPaint _hourHandPaint;
-        private static SKPaint _minuteHandPaint;
-        private static SKPaint _secondHandPaint;
-        private static readonly SKPaint _centerDotPaint = new()
-        {
-            Color = new SKColor(255, 87, 87, 255),
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
+        private readonly ClockPaint _clockPaint = new();
 
         private readonly PluginSensor _daySensor = new("Day", 0, "");
         private readonly PluginSensor _monthSensor = new("Month", 0, "");
@@ -353,9 +418,9 @@ namespace InfoPanel.Extras
             var cy = height / 2f;
             var radius = MathF.Min(width, height) * 0.46f;
 
-            InitPaint(radius, (float)_lineThickness);
+            _clockPaint.UpdatePaint(radius, (float)_lineThickness);
 
-            canvas.DrawCircle(cx, cy, radius, _faceStroke);
+            canvas.DrawCircle(cx, cy, radius, _clockPaint._faceStroke);
 
             Draw60Ticks(canvas, cx, cy, radius);
             Draw12HourMarks(canvas, cx, cy, radius);
@@ -364,21 +429,21 @@ namespace InfoPanel.Extras
             var minute = now.Minute + (second / 60f);
             var hour = (now.Hour % 12) + (minute / 60f);
 
-            DrawHand(canvas, cx, cy, radius * 0.55f, (hour * 30f) - 90f, _hourHandPaint);
-            DrawHand(canvas, cx, cy, radius * 0.75f, (minute * 6f) - 90f, _minuteHandPaint);
-            DrawHand(canvas, cx, cy, radius * 0.82f, (second * 6f) - 90f, _secondHandPaint);
+            DrawHand(canvas, cx, cy, radius * 0.55f, (hour * 30f) - 90f, _clockPaint._hourHandPaint);
+            DrawHand(canvas, cx, cy, radius * 0.75f, (minute * 6f) - 90f, _clockPaint._minuteHandPaint);
+            DrawHand(canvas, cx, cy, radius * 0.82f, (second * 6f) - 90f, _clockPaint._secondHandPaint);
 
-            canvas.DrawCircle(cx, cy, radius * 0.045f, _centerDotPaint);
+            canvas.DrawCircle(cx, cy, radius * 0.045f, ClockPaint._centerDotPaint);
             writer.Invalidate();
         }
 
-        private static void Draw60Ticks(SKCanvas canvas, float cx, float cy, float radius)
+        private void Draw60Ticks(SKCanvas canvas, float cx, float cy, float radius)
         {
             for (var i = 0; i < 60; i++)
             {
                 var angleDegrees = (i * 6f) - 90f;
                 var angleRadians = angleDegrees * (MathF.PI / 180f);
-                var tickPaint = i % 5 == 0 ? _majorTickPaint : _minorTickPaint;
+                var tickPaint = i % 5 == 0 ? _clockPaint._majorTickPaint : _clockPaint._minorTickPaint;
                 var outer = radius * 0.97f;
                 var inner = i % 5 == 0 ? radius * 0.84f : radius * 0.9f;
 
@@ -390,9 +455,9 @@ namespace InfoPanel.Extras
             }
         }
 
-        private static void Draw12HourMarks(SKCanvas canvas, float cx, float cy, float radius)
+        private void Draw12HourMarks(SKCanvas canvas, float cx, float cy, float radius)
         {
-            var numberMetrics = _numberFont.Metrics;
+            var numberMetrics = _clockPaint._numberFont.Metrics;
             var textCenterOffsetY = (numberMetrics.Ascent + numberMetrics.Descent) / 2f;
             for (var hourMark = 1; hourMark <= 12; hourMark++)
             {
@@ -402,64 +467,11 @@ namespace InfoPanel.Extras
                 var tx = cx + MathF.Cos(angleRadians) * textRadius;
                 var ty = cy + MathF.Sin(angleRadians) * textRadius - textCenterOffsetY;
 
-                canvas.DrawText(hourMark.ToString(), tx, ty, SKTextAlign.Center, _numberFont, _numberPaint);
+                canvas.DrawText(hourMark.ToString(), tx, ty, SKTextAlign.Center, _clockPaint._numberFont,
+                    ClockPaint._numberPaint);
             }
         }
-
-        private static void InitPaint(float radius, float lineThickness)
-        {
-            _faceStroke = new SKPaint
-            {
-                Color = new SKColor(240, 240, 240, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = radius * 0.045f * lineThickness
-            };
-
-            _majorTickPaint = new SKPaint
-            {
-                Color = new SKColor(240, 240, 240, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.035f * lineThickness
-            };
-            _minorTickPaint = new SKPaint
-            {
-                Color = new SKColor(210, 210, 210, 220),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.015f * lineThickness
-            };
-
-            _numberFont = new SKFont(SKTypeface.Default, radius * 0.18f);
-            _hourHandPaint = new SKPaint
-            {
-                Color = new SKColor(245, 245, 245, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.06f * lineThickness
-            };
-            _minuteHandPaint = new SKPaint
-            {
-                Color = new SKColor(235, 235, 235, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.04f * lineThickness
-            };
-            _secondHandPaint = new SKPaint
-            {
-                Color = new SKColor(255, 87, 87, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.02f * lineThickness
-            };
-        }
-
+        
         private static void DrawHand(SKCanvas canvas, float cx, float cy, float length, float angleDegrees, SKPaint paint)
         {
             var angleRadians = angleDegrees * (MathF.PI / 180f);
