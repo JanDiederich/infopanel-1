@@ -8,91 +8,12 @@ using SkiaSharp;
 
 namespace InfoPanel.Extras
 {
-    internal sealed class ClockPaint
-    {
-        /* None of these fields are used before UpdatePaint is called,
-        so we can use the null-forgiving operator to avoid nullable warnings. */
-        internal SKPaint _faceStroke = null!;
-        internal SKPaint _minorTickPaint = null!;
-        internal SKPaint _majorTickPaint = null!;
-
-        internal static readonly SKPaint _numberPaint = new()
-        {
-            Color = new SKColor(250, 250, 250, 255),
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
-
-        internal SKPaint _hourHandPaint = null!;
-        internal SKPaint _minuteHandPaint = null!;
-        internal SKPaint _secondHandPaint = null!;
-
-        internal static readonly SKPaint _centerDotPaint = new()
-        {
-            Color = new SKColor(255, 87, 87, 255),
-            IsAntialias = true,
-            Style = SKPaintStyle.Fill
-        };
-        
-        internal SKFont _numberFont = null!;
-        
-        internal void UpdatePaint(float radius, float lineThickness)
-        {
-            _faceStroke = new SKPaint
-            {
-                Color = new SKColor(240, 240, 240, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = radius * 0.045f * lineThickness
-            };
-
-            _majorTickPaint = new SKPaint
-            {
-                Color = new SKColor(240, 240, 240, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.035f * lineThickness
-            };
-            _minorTickPaint = new SKPaint
-            {
-                Color = new SKColor(210, 210, 210, 220),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.015f * lineThickness
-            };
-
-            _numberFont = new SKFont(SKTypeface.Default, radius * 0.18f);
-            _hourHandPaint = new SKPaint
-            {
-                Color = new SKColor(245, 245, 245, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.06f * lineThickness
-            };
-            _minuteHandPaint = new SKPaint
-            {
-                Color = new SKColor(235, 235, 235, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.04f * lineThickness
-            };
-            _secondHandPaint = new SKPaint
-            {
-                Color = new SKColor(255, 87, 87, 255),
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeCap = SKStrokeCap.Round,
-                StrokeWidth = radius * 0.02f * lineThickness
-            };
-        }
-    }
-
+    /// <summary>
+    /// Represents a plugin that provides clock sensors and an analog clock image for custom styling with gauges
+    /// and image overlays.
+    /// </summary>
     public class ClockPlugin() : BasePlugin("clock-plugin", "Clock",
-        "Returns clock sensors and an analog clock image for custom styling with gauges and image overlays."),
+            "Returns clock sensors and an analog clock image for custom styling with gauges and image overlays."),
         IPluginImageProvider,
         IPluginConfigurable
     {
@@ -103,7 +24,14 @@ namespace InfoPanel.Extras
         private const string LineThicknessKey = "LineThickness";
         private const string SyncClockOnStartupKey = "SyncClockOnStartup";
 
+        private const string MajorForegroundColorKey = "MajorForegroundColor";
+        private const string MinorForegroundColorKey = "MinorForegroundColor";
+        private const string HourHandColorKey = "HourHandColor";
+        private const string MinuteHandColorKey = "MinuteHandColor";
+        private const string SecondHandColorKey = "SecondHandColor";
+
         private readonly ClockPaint _clockPaint = new();
+        private readonly AnalogClockColors _analogClockColors = new();
 
         private readonly PluginSensor _daySensor = new("Day", 0, "");
         private readonly PluginSensor _monthSensor = new("Month", 0, "");
@@ -142,6 +70,7 @@ namespace InfoPanel.Extras
 
         public override string? ConfigFilePath => null;
         public override TimeSpan UpdateInterval => TimeSpan.FromSeconds(0);
+
         public IReadOnlyList<PluginConfigProperty> ConfigProperties =>
         [
             new()
@@ -159,9 +88,51 @@ namespace InfoPanel.Extras
             {
                 Key = SyncClockOnStartupKey,
                 DisplayName = "Sync Clock On Startup",
-                Description = "Synchronizes system time once when the plugin starts using the operating system method. May require elevated rights.",
+                Description =
+                    "Synchronizes system time once when the plugin starts using the operating system method."
+                    + " Requires administrator rights.",
                 Type = PluginConfigType.Boolean,
                 Value = _syncClockOnStartup
+            },
+            new()
+            {
+                Key = MajorForegroundColorKey,
+                DisplayName = "Major Foreground Color",
+                Description = "Color of the analog clock ring and major tick marks.",
+                Type = PluginConfigType.String,
+                Value = _analogClockColors.MajorForeground
+            },
+            new()
+            {
+                Key = MinorForegroundColorKey,
+                DisplayName = "Minor Foreground Color",
+                Description = "Color of the analog clock minor tick marks.",
+                Type = PluginConfigType.String,
+                Value = _analogClockColors.MinorForeground
+            },
+            new()
+            {
+                Key = HourHandColorKey,
+                DisplayName = "Hour Hand Color",
+                Description = "Color of the analog clock hour hand.",
+                Type = PluginConfigType.String,
+                Value = _analogClockColors.HourHand
+            },
+            new()
+            {
+                Key = MinuteHandColorKey,
+                DisplayName = "Minute Hand Color",
+                Description = "Color of the analog clock minute hand.",
+                Type = PluginConfigType.String,
+                Value = _analogClockColors.MinuteHand
+            },
+            new()
+            {
+                Key = SecondHandColorKey,
+                DisplayName = "Second Hand Color",
+                Description = "Color of the analog clock second hand.",
+                Type = PluginConfigType.String,
+                Value = _analogClockColors.SecondHand
             }
         ];
 
@@ -194,6 +165,38 @@ namespace InfoPanel.Extras
                     };
                     TrySyncClockOnStartup();
                 }
+                    break;
+                default:
+                    ApplyAnalogClockColor(key, value);
+                    break;
+            }
+        }
+
+        private void ApplyAnalogClockColor(string key, object? value)
+        {
+            var color = value?.ToString();
+            if (!SKColor.TryParse(color, out _))
+            {
+                Logger.Warning("Clock config '{ConfigKey}' has invalid color value '{RawValue}'.", key, value);
+                return;
+            }
+
+            switch (key)
+            {
+                case MajorForegroundColorKey:
+                    _analogClockColors.MajorForeground = color!;
+                    break;
+                case MinorForegroundColorKey:
+                    _analogClockColors.MinorForeground = color!;
+                    break;
+                case HourHandColorKey:
+                    _analogClockColors.HourHand = color!;
+                    break;
+                case MinuteHandColorKey:
+                    _analogClockColors.MinuteHand = color!;
+                    break;
+                case SecondHandColorKey:
+                    _analogClockColors.SecondHand = color!;
                     break;
             }
         }
@@ -234,42 +237,31 @@ namespace InfoPanel.Extras
 
             try
             {
-                var commands = GetSyncCommandCandidates();
-                if (commands.Count == 0)
-                {
-                    Logger.Warning("Clock startup sync: no command configured for this operating system: {Platform}.",
-                        Environment.OSVersion.Platform);
-                    return;
-                }
+                var command = new SyncCommand("w32tm", "/resync", "w32tm /resync");
 
-                foreach (var command in commands)
+                var result = TryRunSyncCommand(command, out var output);
+                switch (result)
                 {
-                    var result = TryRunSyncCommand(command, out var output);
-                    switch (result)
-                    {
-                        case SyncRunResult.Success:
-                            Logger.Information("Clock startup sync completed successfully via {Command}.",
-                                command.Name);
-                            return;
-                        case SyncRunResult.CommandMissing:
-                            Logger.Debug("Clock startup sync command not available: {Command}", command.Name);
-                            continue;
-                        case SyncRunResult.Timeout:
-                            Logger.Warning("Clock startup sync timed out for {Command}.", command.Name);
-                            continue;
-                        case SyncRunResult.Failed:
-                            Logger.Warning(
-                                "Clock startup sync failed for {Command} (likely missing elevated rights). Message={Message}",
-                                command.Name, output.Trim());
-                            continue;
-                        default:
-                            Logger.Error("Clock startup sync failed for {Command} with unknown result: {Result}.",
-                                command.Name, result);
-                            return;
-                    }
+                    case SyncRunResult.Success:
+                        Logger.Information("Clock startup sync completed successfully via {Command}.",
+                            command.Name);
+                        break;
+                    case SyncRunResult.CommandMissing:
+                        Logger.Debug("Clock startup sync command not available: {Command}", command.Name);
+                        break;
+                    case SyncRunResult.Timeout:
+                        Logger.Warning("Clock startup sync timed out for {Command}.", command.Name);
+                        break;
+                    case SyncRunResult.Failed:
+                        Logger.Warning(
+                            "Clock startup sync failed for {Command} (likely missing elevated rights). Message={Message}",
+                            command.Name, output.Trim());
+                        break;
+                    default:
+                        Logger.Error("Clock startup sync failed for {Command} with unknown result: {Result}.",
+                            command.Name, result);
+                        break;
                 }
-
-                Logger.Warning("Clock startup sync could not be completed with any available OS command.");
             }
             catch (Exception ex)
             {
@@ -339,35 +331,6 @@ namespace InfoPanel.Extras
             }
         }
 
-        private static IReadOnlyList<SyncCommand> GetSyncCommandCandidates()
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                return [new SyncCommand("w32tm", "/resync", "w32tm /resync")];
-            }
-
-            if (OperatingSystem.IsMacOS())
-            {
-                return
-                [
-                    new SyncCommand("sntp", "-sS time.apple.com", "sntp -sS time.apple.com"),
-                    new SyncCommand("systemsetup", "-setusingnetworktime on", "systemsetup -setusingnetworktime on")
-                ];
-            }
-
-            if (OperatingSystem.IsLinux())
-            {
-                return
-                [
-                    new SyncCommand("timedatectl", "set-ntp true", "timedatectl set-ntp true"),
-                    new SyncCommand("chronyc", "makestep", "chronyc makestep"),
-                    new SyncCommand("ntpdate", "-u pool.ntp.org", "ntpdate -u pool.ntp.org")
-                ];
-            }
-
-            return [];
-        }
-
         public override void Update()
         {
             _startupWindowOpen = false;
@@ -418,7 +381,7 @@ namespace InfoPanel.Extras
             var cy = height / 2f;
             var radius = MathF.Min(width, height) * 0.46f;
 
-            _clockPaint.UpdatePaint(radius, (float)_lineThickness);
+            _clockPaint.UpdatePaint(radius, (float)_lineThickness, _analogClockColors);
 
             canvas.DrawCircle(cx, cy, radius, _clockPaint._faceStroke);
 
@@ -428,12 +391,16 @@ namespace InfoPanel.Extras
             var second = now.Second; // + (now.Millisecond / 1000f);
             var minute = now.Minute + (second / 60f);
             var hour = (now.Hour % 12) + (minute / 60f);
+            var center = new SKPoint(cx, cy);
 
-            DrawHand(canvas, cx, cy, radius * 0.55f, (hour * 30f) - 90f, _clockPaint._hourHandPaint);
-            DrawHand(canvas, cx, cy, radius * 0.75f, (minute * 6f) - 90f, _clockPaint._minuteHandPaint);
-            DrawHand(canvas, cx, cy, radius * 0.82f, (second * 6f) - 90f, _clockPaint._secondHandPaint);
+            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.55f, (hour * 30f) - 90f),
+                _clockPaint._hourHandPaint);
+            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.75f, (minute * 6f) - 90f),
+                _clockPaint._minuteHandPaint);
+            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.82f, (second * 6f) - 90f),
+                _clockPaint._secondHandPaint);
 
-            canvas.DrawCircle(cx, cy, radius * 0.045f, ClockPaint._centerDotPaint);
+            canvas.DrawCircle(cx, cy, radius * 0.045f, _clockPaint._centerDotPaint);
             writer.Invalidate();
         }
 
@@ -468,16 +435,21 @@ namespace InfoPanel.Extras
                 var ty = cy + MathF.Sin(angleRadians) * textRadius - textCenterOffsetY;
 
                 canvas.DrawText(hourMark.ToString(), tx, ty, SKTextAlign.Center, _clockPaint._numberFont,
-                    ClockPaint._numberPaint);
+                    _clockPaint._numberPaint);
             }
         }
-        
-        private static void DrawHand(SKCanvas canvas, float cx, float cy, float length, float angleDegrees, SKPaint paint)
+
+        private static SKPoint GetHandEndpoint(SKPoint center, float length, float angleDegrees)
         {
             var angleRadians = angleDegrees * (MathF.PI / 180f);
-            var x = cx + MathF.Cos(angleRadians) * length;
-            var y = cy + MathF.Sin(angleRadians) * length;
-            canvas.DrawLine(cx, cy, x, y, paint);
+            return new SKPoint(
+                center.X + MathF.Cos(angleRadians) * length,
+                center.Y + MathF.Sin(angleRadians) * length);
+        }
+
+        private static void DrawHand(SKCanvas canvas, SKPoint center, SKPoint endpoint, SKPaint paint)
+        {
+            canvas.DrawLine(center, endpoint, paint);
         }
     }
 }
