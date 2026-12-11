@@ -12,8 +12,9 @@
     <PackageReference Include="OpenWeatherMap.Cache" Version="3.0.0" />
     <PackageReference Include="Sentry" Version="6.4.0" />
     <PackageReference Include="Serilog" Version="4.3.1" />
+	<PackageReference Include="Svg.Skia" Version="4.3.0" />
     <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.6" />
-  </ItemGroup>
+  </ItemGroup>  
 
   <ItemGroup>
 	  <ProjectReference Include="..\InfoPanel.Plugins\InfoPanel.Plugins.csproj">
@@ -30,5 +31,13 @@
     <None Update="PluginInfo.ini">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="resources\ClockDesync.svg" />
+    <EmbeddedResource Include="resources\ClockDesync.svg">
+      <LogicalName>InfoPanel.Extras.resources.ClockDesync.svg</LogicalName>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

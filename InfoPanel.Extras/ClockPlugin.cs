@@ -5,6 +5,7 @@ using InfoPanel.Plugins;
 using InfoPanel.Plugins.Graphics;
 using Serilog;
 using SkiaSharp;
+using Svg.Skia;
 
 namespace InfoPanel.Extras
 {
@@ -92,6 +93,13 @@ namespace InfoPanel.Extras
         private bool _syncClockOnStartup;
         private bool _startupSyncAttempted;
         private bool _startupWindowOpen = true;
+
+        private enum StartupSyncState
+        {
+            FinishedWithSuccess,
+            FinishedWithFailure,
+        }
+        private StartupSyncState? _startupSyncState;
 
         public IReadOnlyList<PluginImageDescriptor> ImageDescriptors { get; } =
         [
@@ -276,7 +284,8 @@ namespace InfoPanel.Extras
                     {
                         Logger.Information("Clock startup sync completed successfully via {FileName} {Arguments}. Message={Message}",
                             SyncCommand, SyncParameter, run.Output?.Trim());
-                        break;
+                        _startupSyncState = StartupSyncState.FinishedWithSuccess;
+                        return;
                     }
 
                     if (run.Result == SyncRunResult.CommandMissing)
@@ -308,6 +317,7 @@ namespace InfoPanel.Extras
             {
                 Logger.Warning(ex, "Clock startup sync failed unexpectedly.");
             }
+            _startupSyncState = StartupSyncState.FinishedWithFailure;
         }
 
         private static void LogSyncFailure(RunResult result)
@@ -421,6 +431,50 @@ namespace InfoPanel.Extras
             _analogClockImageWriter = writer;
         }
 
+        private const string ClockDesyncResourceName =
+            "InfoPanel.Extras.resources.ClockDesync.svg";
+
+        private static readonly Lazy<SKPicture?> ClockDesyncPicture =
+            new(LoadClockDesyncPicture, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        private static SKPicture? LoadClockDesyncPicture()
+        {
+            var assembly = typeof(ClockPlugin).Assembly;
+            var resourceNames = assembly.GetManifestResourceNames();
+            Logger.Debug("Loading clock resource from {AssemblyPath}; manifest resources: {@ResourceNames}",
+                assembly.Location, resourceNames);
+            using var stream = assembly.GetManifestResourceStream(ClockDesyncResourceName);
+            if (stream == null)
+            {
+                Logger.Error("{ResourceName} embedded resource not found in assembly {AssemblyName}.",
+                    ClockDesyncResourceName, assembly.FullName);
+                return null;
+            }
+
+            try
+            {
+                using var svg = new SKSvg();
+                using var reader = new StreamReader(stream);
+                svg.FromSvg(reader.ReadToEnd());
+                if (svg.Picture is not { } picture)
+                {
+                    return null;
+                }
+
+                /* Serialize and deserialize the SKPicture to ensure it is fully loaded and independent of the
+                 SKSvg instance. Throw away the SKSvg, it's not needed later. */
+                using var serializedPicture = picture.Serialize();
+                return SKPicture.Deserialize(serializedPicture);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "Failed to load {LogicName} SVG from embedded resource.",
+                    ClockDesyncResourceName);
+            }
+
+            return null;
+        }
+
         private void DrawAnalogClock(DateTime now)
         {
             var writer = _analogClockImageWriter;
@@ -446,10 +500,42 @@ namespace InfoPanel.Extras
             Draw60Ticks(canvas, cx, cy, radius);
             Draw12HourMarks(canvas, cx, cy, radius);
 
+            var center = new SKPoint(cx, cy);
+
+            /*
+             * Draw the ClockDesync.svg, to indicate that the clock is not yet synchronized on startup.
+             *
+             * States:
+             * - Never shows when no syncing is enabled at all.
+             * - Shows blinking every second, when syncing is enabled, but not finished yet.
+             * - Shows permanently when syncing is enabled, but failed after all retry attempts.
+             * - Vanishes, when syncing is enabled, after it finished successfully.
+             */
+            if (_syncClockOnStartup
+                && _startupSyncState != StartupSyncState.FinishedWithSuccess
+                && (_startupSyncState == StartupSyncState.FinishedWithFailure
+                    || now.Second % 2 == 0)
+                && ClockDesyncPicture.Value is { } picture)
+            {
+                var svgBounds = picture.CullRect;
+                var minImageSize = Math.Min(width, height);
+                // Scale the SVG to fit within 1 / 6th of the minimum image size.
+                var targetSvgSize = minImageSize / 6f;
+                var maxSvgSize = Math.Max(svgBounds.Width, svgBounds.Height);
+
+                var scale = targetSvgSize / maxSvgSize;
+                var matrix = SKMatrix.CreateScale(scale, scale);
+                var syncMissingEndpoint = GetHandEndpoint(center, radius * 0.5f, 0f);
+                matrix = SKMatrix.Concat(matrix,
+                    SKMatrix.CreateTranslation(syncMissingEndpoint.X - minImageSize / 24f,
+                        syncMissingEndpoint.Y
+                    ));
+                canvas.DrawPicture(picture, in matrix);
+            }
+
             var second = now.Second; // + (now.Millisecond / 1000f);
             var minute = now.Minute + (second / 60f);
             var hour = (now.Hour % 12) + (minute / 60f);
-            var center = new SKPoint(cx, cy);
 
             DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.55f, (hour * 30f) - 90f),
                 _clockPaint._hourHandPaint);
