@@ -14,6 +14,9 @@ namespace InfoPanel.Plugins.Loader
         {
             "InfoPanel.Plugins.Graphics",
             "SkiaSharp",
+            "Serilog",
+            "Serilog.Sinks.Console",
+            "Serilog.Sinks.File",
         };
 
         protected override Assembly? Load(AssemblyName assemblyName)

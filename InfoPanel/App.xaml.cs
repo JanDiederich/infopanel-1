@@ -97,6 +97,8 @@ namespace InfoPanel
            .Enrich.WithThreadName()
            .Enrich.WithMachineName()
            .Enrich.FromLogContext()
+           // Mirror logs to the terminal in Debug runs so plugin and app diagnostics are visible while developing.
+           .WriteTo.Console()
            .WriteTo.Debug()
            .WriteTo.Sink(Logging.InMemoryLogSink.Instance)
            .WriteTo.File(

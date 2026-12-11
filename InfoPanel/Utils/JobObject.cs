@@ -108,7 +108,12 @@ namespace InfoPanel.Utils
 
                 // --- CreateProcess ---
                 string commandLine = $"\"{exePath}\" {arguments}";
-                uint flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+                uint flags = EXTENDED_STARTUPINFO_PRESENT;
+                if (redirectOutput)
+                {
+                    // Suppress the console window when stdout and stderr are piped to this process.
+                    flags |= CREATE_NO_WINDOW;
+                }
 
                 if (!CreateProcess(
                         null,

@@ -85,7 +85,8 @@ namespace InfoPanel.Monitors
 
             if (_jobObject != null)
             {
-                _hostProcess = _jobObject.CreateChildProcess(hostExePath, arguments);
+                // Do not redirect output here; we want plugin host Console/Serilog output to flow to the app terminal.
+                _hostProcess = _jobObject.CreateChildProcess(hostExePath, arguments, redirectOutput: false);
             }
             else
             {
@@ -96,7 +97,8 @@ namespace InfoPanel.Monitors
                         FileName = hostExePath,
                         Arguments = arguments,
                         UseShellExecute = false,
-                        CreateNoWindow = true,
+                        // Keep the host window attached in Debug runs so plugin Console/Serilog output is visible in the terminal.
+                        CreateNoWindow = false,
                         RedirectStandardOutput = false,
                         RedirectStandardError = false
                     },

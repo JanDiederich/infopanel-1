@@ -17,18 +17,57 @@ namespace InfoPanel.Extras
         IPluginImageProvider,
         IPluginConfigurable
     {
+        /// <summary>
+        /// Result of clock synchronization command execution.
+        /// </summary>
+        private struct RunResult
+        {
+            public SyncRunResult Result;
+            public string? Output;
+        }
+
         private static readonly ILogger Logger = Log.ForContext<ClockPlugin>();
+
+        /// <summary>
+        /// Minimum analog clock line thickness range.
+        /// </summary>
         private const double LineThicknessMin = 0.2;
+        /// <summary>
+        /// Maximum analog clock line thickness range.
+        /// </summary>
         private const double LineThicknessMax = 3.0;
 
         private const string LineThicknessKey = "LineThickness";
         private const string SyncClockOnStartupKey = "SyncClockOnStartup";
+
+        /// <summary>
+        /// Time in milliseconds to wait for the clock synchronization command to finish before timing out.
+        /// If the command does not finish within this time, it will be killed and considered a timeout failure.
+        /// </summary>
+        private const int SyncClockWaitForFinishMilliseconds = 20_000;
+
+        /// <summary>
+        /// The retry delays for synchronizing the clock on startup, in seconds.
+        /// The plugin will attempt to synchronize the clock up to 4 times with increasing delays between attempts.
+        /// </summary>
+        private static readonly TimeSpan[] SyncClockRetryDelays =
+        [
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromMinutes(5),
+            TimeSpan.FromMinutes(10)
+        ];
 
         private const string MajorForegroundColorKey = "MajorForegroundColor";
         private const string MinorForegroundColorKey = "MinorForegroundColor";
         private const string HourHandColorKey = "HourHandColor";
         private const string MinuteHandColorKey = "MinuteHandColor";
         private const string SecondHandColorKey = "SecondHandColor";
+
+        private const string SyncCommand = "w32tm";
+        private const string SyncParameter = "/resync";
 
         private readonly ClockPaint _clockPaint = new();
         private readonly AnalogClockColors _analogClockColors = new();
@@ -53,15 +92,6 @@ namespace InfoPanel.Extras
         private bool _syncClockOnStartup;
         private bool _startupSyncAttempted;
         private bool _startupWindowOpen = true;
-
-        /// <summary>
-        /// Represents a command to synchronize the system clock, including the command's file name, arguments, and a descriptive name.
-        /// This is used to attempt clock synchronization on startup for different operating systems.
-        /// </summary>
-        /// <param name="FileName">The name of the executable file to run.</param>
-        /// <param name="Arguments">The arguments to pass to the executable file.</param>
-        /// <param name="Name">A descriptive name for the command.</param>
-        private readonly record struct SyncCommand(string FileName, string Arguments, string Name);
 
         public IReadOnlyList<PluginImageDescriptor> ImageDescriptors { get; } =
         [
@@ -163,7 +193,7 @@ namespace InfoPanel.Extras
                         bool b => b,
                         _ => bool.TryParse(value?.ToString(), out var parsed) && parsed
                     };
-                    TrySyncClockOnStartup();
+                    _ = TrySyncClockOnStartup();
                 }
                     break;
                 default:
@@ -205,7 +235,8 @@ namespace InfoPanel.Extras
         {
             _startupSyncAttempted = false;
             _startupWindowOpen = true;
-            TrySyncClockOnStartup();
+
+            _ = TrySyncClockOnStartup();
         }
 
         public override void Load(List<IPluginContainer> containers)
@@ -226,7 +257,7 @@ namespace InfoPanel.Extras
         {
         }
 
-        private void TrySyncClockOnStartup()
+        private async Task TrySyncClockOnStartup()
         {
             if (_startupSyncAttempted || !_syncClockOnStartup || !_startupWindowOpen)
             {
@@ -237,35 +268,65 @@ namespace InfoPanel.Extras
 
             try
             {
-                var command = new SyncCommand("w32tm", "/resync", "w32tm /resync");
-
-                var result = TryRunSyncCommand(command, out var output);
-                switch (result)
+                for (var retry = 0; retry < SyncClockRetryDelays.Length; retry++)
                 {
-                    case SyncRunResult.Success:
-                        Logger.Information("Clock startup sync completed successfully via {Command}.",
-                            command.Name);
+                    var run = await Task.Run(TryRunSyncCommand);
+
+                    if (run.Result == SyncRunResult.Success)
+                    {
+                        Logger.Information("Clock startup sync completed successfully via {FileName} {Arguments}. Message={Message}",
+                            SyncCommand, SyncParameter, run.Output?.Trim());
                         break;
-                    case SyncRunResult.CommandMissing:
-                        Logger.Debug("Clock startup sync command not available: {Command}", command.Name);
+                    }
+
+                    if (run.Result == SyncRunResult.CommandMissing)
+                    {
+                        Logger.Debug("Clock startup sync command not available: {FileName} {Arguments}",
+                            SyncCommand, SyncParameter);
                         break;
-                    case SyncRunResult.Timeout:
-                        Logger.Warning("Clock startup sync timed out for {Command}.", command.Name);
+                    }
+
+                    if (retry == SyncClockRetryDelays.Length - 1)
+                    {
+                        LogSyncFailure(run);
                         break;
-                    case SyncRunResult.Failed:
-                        Logger.Warning(
-                            "Clock startup sync failed for {Command} (likely missing elevated rights). Message={Message}",
-                            command.Name, output.Trim());
-                        break;
-                    default:
-                        Logger.Error("Clock startup sync failed for {Command} with unknown result: {Result}.",
-                            command.Name, result);
-                        break;
+                    }
+
+                    TimeSpan backoffTime = SyncClockRetryDelays[retry];
+                    Logger.Warning(
+                        "Clock startup sync attempt {Attempt}/{MaxAttempts} failed for {FileName} {Arguments}. Retrying in {BackoffTime}.",
+                        retry + 1,
+                        SyncClockRetryDelays.Length,
+                        SyncCommand,
+                        SyncParameter,
+                        backoffTime);
+
+                    await Task.Delay(backoffTime);
                 }
             }
             catch (Exception ex)
             {
                 Logger.Warning(ex, "Clock startup sync failed unexpectedly.");
+            }
+        }
+
+        private static void LogSyncFailure(RunResult result)
+        {
+            switch (result.Result)
+            {
+                case SyncRunResult.Timeout:
+                    Logger.Warning("Clock startup sync timed out for {FileName} {Arguments}.",
+                        SyncCommand, SyncParameter);
+                    break;
+                case SyncRunResult.Failed:
+                    Logger.Warning(
+                        "Clock startup sync failed after all retry attempts for {FileName} {Arguments} (likely missing elevated rights). Message={Message}.",
+                        SyncCommand, SyncParameter, result.Output?.Trim());
+                    break;
+                default:
+                    Logger.Error("Clock startup sync failed for {FileName} {Arguments} with unknown result: {Result}.",
+                        SyncCommand, SyncParameter, result);
+                        break;
             }
         }
 
@@ -277,15 +338,14 @@ namespace InfoPanel.Extras
             Timeout
         }
 
-        private static SyncRunResult TryRunSyncCommand(SyncCommand command, out string output)
+        private static RunResult TryRunSyncCommand()
         {
-            output = string.Empty;
             try
             {
                 var startInfo = new ProcessStartInfo
                 {
-                    FileName = command.FileName,
-                    Arguments = command.Arguments,
+                    FileName = SyncCommand,
+                    Arguments = SyncParameter,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardError = true,
@@ -295,39 +355,37 @@ namespace InfoPanel.Extras
                 using var process = Process.Start(startInfo);
                 if (process == null)
                 {
-                    output = "Process failed to start.";
-                    return SyncRunResult.Failed;
+                    return new RunResult { Result = SyncRunResult.Failed, Output = null };
                 }
 
-                process.WaitForExit(10_000);
+                process.WaitForExit(SyncClockWaitForFinishMilliseconds);
                 if (!process.HasExited)
                 {
                     try
                     {
                         process.Kill(true);
                     }
-                    catch
-                    {
-                    }
+                    catch { /* Ignored. */ }
 
-                    output = "Process timed out.";
-                    return SyncRunResult.Timeout;
+                    return new RunResult { Result = SyncRunResult.Timeout, Output = null };
                 }
 
                 var stderr = process.StandardError.ReadToEnd();
                 var stdout = process.StandardOutput.ReadToEnd();
-                output = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-                return process.ExitCode == 0 ? SyncRunResult.Success : SyncRunResult.Failed;
+                var output = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                return process.ExitCode == 0
+                    ? new RunResult { Result = SyncRunResult.Success, Output = output }
+                    : new RunResult { Result = SyncRunResult.Failed, Output = output };
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
             {
-                output = ex.Message;
-                return SyncRunResult.CommandMissing;
+                var output = ex.Message;
+                return new RunResult { Result = SyncRunResult.CommandMissing, Output = output };
             }
             catch (Exception ex)
             {
-                output = ex.Message;
-                return SyncRunResult.Failed;
+                var output = ex.Message;
+                return new RunResult { Result = SyncRunResult.Failed, Output = output };
             }
         }
 
