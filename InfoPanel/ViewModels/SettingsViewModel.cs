@@ -45,7 +45,7 @@ namespace InfoPanel.ViewModels
         {
             if (ApplicationThemeManager.GetAppTheme() != newValue)
             {
-                ApplicationThemeManager.Apply(newValue);
+                App.ApplyThemeWithBackdropCompatibility(newValue);
             }
 
             ConfigModel.Instance.Settings.AppTheme = newValue switch

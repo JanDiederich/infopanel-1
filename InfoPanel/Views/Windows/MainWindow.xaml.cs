@@ -60,8 +60,7 @@ namespace InfoPanel.Views.Windows
                 1 => ApplicationTheme.Dark,
                 _ => ApplicationTheme.Light
             };
-            ApplicationThemeManager.Apply(savedTheme, WindowBackdropType.Mica, true);
-            App.SyncMahAppsTheme(savedTheme);
+            App.ApplyThemeWithBackdropCompatibility(savedTheme);
 
             ApplicationThemeManager.Changed += (theme, _) =>
             {

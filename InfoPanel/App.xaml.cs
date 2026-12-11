@@ -39,6 +39,19 @@ namespace InfoPanel
         private static readonly ILogger Logger = Log.ForContext<App>();
 
         /// <summary>
+        /// If a WindowBlinds process is detected, any custom backdrop will be disabled for compatibility.
+        /// </summary>
+        private static readonly string[] WindowBlindsProcessNames =
+        [
+            "WindowBlinds",
+            "WindowBlinds64",
+            "wbhelp",
+            "wbhelp64"
+        ];
+
+        private static readonly Lazy<bool> IsWindowBlindsActiveLazy = new(DetectWindowBlindsActive);
+
+        /// <summary>
         /// Switches the MahApps.Metro theme resource dictionary and brush overrides
         /// to match the current WPF-UI application theme.
         /// </summary>
@@ -63,6 +76,57 @@ namespace InfoPanel
             }
 
             UpdateMahAppsBrushOverrides(theme);
+        }
+
+        public static void ApplyThemeWithBackdropCompatibility(ApplicationTheme theme, bool updateAccent = true)
+        {
+            var backdropType = IsWindowBlindsActive ? WindowBackdropType.None : WindowBackdropType.Mica;
+            ApplicationThemeManager.Apply(theme, backdropType, updateAccent);
+            SyncMahAppsTheme(theme);
+        }
+
+        /// <summary>
+        /// If a WindowBlinds process is active.
+        /// Evaluates lazily and caches the result for the lifetime of the application.
+        /// </summary>
+        private static bool IsWindowBlindsActive => IsWindowBlindsActiveLazy.Value;
+
+        /// <summary>
+        /// Look for any WindowBlinds processes running on the system.
+        /// </summary>
+        /// <returns>If a WindowBlinds process is active.</returns>
+        private static bool DetectWindowBlindsActive()
+        {
+            try
+            {
+                var processes = Process.GetProcesses();
+                foreach (var process in processes)
+                {
+                    try
+                    {
+                        if (WindowBlindsProcessNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase))
+                        {
+                            Logger.Information("WindowBlinds detected via process {ProcessName}; " +
+                                               "disabling Mica backdrop for compatibility.", process.ProcessName);
+                            return true;
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore process access errors and continue scanning.
+                    }
+                    finally
+                    {
+                        process.Dispose();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning(ex, "Failed to detect WindowBlinds process state; keeping default Mica backdrop.");
+            }
+
+            return false;
         }
 
         private static void UpdateMahAppsBrushOverrides(ApplicationTheme theme)
