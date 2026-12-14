@@ -90,7 +90,19 @@ namespace InfoPanel.Services
 
             try
             {
-                var usbRegistry = await FindTargetDeviceAsync();
+                UsbRegistry? usbRegistry = null;
+
+                while (!token.IsCancellationRequested)
+                {
+                    usbRegistry = await FindTargetDeviceAsync();
+                    if (usbRegistry != null)
+                    {
+                        break;
+                    }
+
+                    Logger.Warning("BeadaPanelDevice {Device}: USB Device not found. Retrying in 5 seconds.", _device);
+                    await Task.Delay(5000, token);
+                }
 
                 if (usbRegistry == null)
                 {
@@ -102,6 +114,7 @@ namespace InfoPanel.Services
 
                 if (usbDevice == null)
                 {
+                    Logger.Warning("BeadaPanelDevice {Device}: USB Device not found.", _device);
                     return;
                 }
 
@@ -117,14 +130,26 @@ namespace InfoPanel.Services
                 };
 
                 using UsbEndpointWriter writer = usbDevice.OpenEndpointWriter(WriteEndpointID.Ep02);
-                writer.Write(infoMessage.ToBuffer(), 2000, out int _);
+                var infoWriteResult = writer.Write(infoMessage.ToBuffer(), 2000, out int _);
+                if (infoWriteResult != ErrorCode.None)
+                {
+                    Logger.Warning("BeadaPanelDevice {Device}: Status query write failed with {ErrorCode}", _device, infoWriteResult);
+                    BeadaPanelHelper.ResetUsbDevice(usbRegistry, usbDevice);
+                    return;
+                }
 
                 // Protocol message sent
 
                 byte[] responseBuffer = new byte[100];
 
                 using UsbEndpointReader reader = usbDevice.OpenEndpointReader(ReadEndpointID.Ep02);
-                reader.Read(responseBuffer, 2000, out int bytesRead);
+                var infoReadResult = reader.Read(responseBuffer, 2000, out int bytesRead);
+                if (infoReadResult != ErrorCode.None || bytesRead == 0)
+                {
+                    Logger.Warning("BeadaPanelDevice {Device}: Status query read failed with {ErrorCode}, bytes read: {BytesRead}", _device, infoReadResult, bytesRead);
+                    BeadaPanelHelper.ResetUsbDevice(usbRegistry, usbDevice);
+                    return;
+                }
 
                 var panelInfo = BeadaPanelParser.ParsePanelInfoResponse(responseBuffer);
 
@@ -271,6 +296,7 @@ namespace InfoPanel.Services
                         catch (Exception e)
                         {
                             Logger.Error(e, "BeadaPanelDevice {Device}: Error in send task", _device);
+                            BeadaPanelHelper.ResetUsbDevice(usbRegistry, usbDevice);
                         }
                         finally
                         {
