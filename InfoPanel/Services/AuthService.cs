@@ -120,7 +120,24 @@ public static class AuthService
             var apiRedirectUri = new Uri(redirectUri.TrimEnd('/'));
             var authResponse = await InfoPanelApiService.Instance.Client.Get_DiscordAuthAsync(apiRedirectUri, cancellationToken);
 
-            Process.Start(new ProcessStartInfo(authResponse.Url) { UseShellExecute = true });
+            // A shell launch can invoke arbitrary handlers, so accept only HTTPS authorization URLs on Discord.
+            if (!Uri.TryCreate(authResponse.Url, UriKind.Absolute, out var authUri)
+                || authUri.Scheme != Uri.UriSchemeHttps
+                || !(authUri.Host.Equals("discord.com", StringComparison.OrdinalIgnoreCase)
+                     || authUri.Host.EndsWith(".discord.com", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException("The sign-in service returned an invalid Discord authorization URL.");
+            }
+
+            // Retain the state issued for this request so the local callback can be tied to the same OAuth flow.
+            var expectedStates = System.Web.HttpUtility.ParseQueryString(authUri.Query).GetValues("state");
+            if (expectedStates is { Length: > 1 })
+                throw new InvalidOperationException("The sign-in service returned an invalid OAuth state.");
+
+            var expectedState = expectedStates is { Length: 1 } ? expectedStates[0] : null;
+
+            // Launch the parsed and validated URL, never the raw value returned by the service.
+            Process.Start(new ProcessStartInfo(authUri.AbsoluteUri) { UseShellExecute = true });
             Logger.Information("Opened Discord OAuth URL in browser");
 
             using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -131,6 +148,15 @@ public static class AuthService
             var query = context.Request.QueryString;
             var code = query["code"];
             var state = query["state"];
+
+            // Reject callbacks that do not match the state supplied with this authorization request.
+            if (expectedState != null && !string.Equals(state, expectedState, StringComparison.Ordinal))
+            {
+                Logger.Warning("OAuth callback state did not match the authorization request");
+                context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+                context.Response.Close();
+                return null;
+            }
 
             // Respond to browser
             var responseHtml = "<html><body style=\"font-family:sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#1a1a2e;color:#e0e0e0\"><div style=\"text-align:center\"><h2>Sign-in successful!</h2><p>You can close this tab and return to InfoPanel.</p></div></body></html>";

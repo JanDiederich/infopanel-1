@@ -210,9 +210,16 @@ namespace InfoPanel
                             Height = RESIZH,
                             Hidden = hidden
                         };
+                        // SensorPanel gauge image names are untrusted; keep only safe asset basenames.
                         foreach (var image in STAFLS.Split('|'))
-                            gaugeItem.Images.Add(new ImageDisplayItem(image, profile, image, true));
-                        displayItems.Add(gaugeItem);
+                        {
+                            if (FileUtil.TryGetSafeAssetFileName(image, out var imageFileName))
+                                gaugeItem.Images.Add(new ImageDisplayItem(imageFileName, profile, imageFileName, true));
+                        }
+
+                        // Omit custom gauges whose image references were all rejected.
+                        if (gaugeItem.Images.Count > 0)
+                            displayItems.Add(gaugeItem);
                     }
                 }
                 else if (key == string.Empty)
@@ -222,6 +229,7 @@ namespace InfoPanel
                     if (!string.IsNullOrEmpty(GAUSTAFNM) && !string.IsNullOrEmpty(GAUSTADAT))
                     {
                         var data = ConvertHexStringToByteArray(GAUSTADAT);
+                        // SaveAsset validates this imported filename before writing the embedded gauge image.
                         await FileUtil.SaveAsset(profile, GAUSTAFNM, data);
                     }
                 }
@@ -232,12 +240,13 @@ namespace InfoPanel
                     var BGIMG = item.GetIntValue("BGIMG", 0);
                     var RESIZW = item.GetIntValue("RESIZW", 0);
                     var RESIZH = item.GetIntValue("RESIZH", 0);
-                    if (!string.IsNullOrEmpty(IMGFIL) && !string.IsNullOrEmpty(IMGDAT))
+                    // Store only a safe basename so the saved image reference cannot escape the asset directory.
+                    if (FileUtil.TryGetSafeAssetFileName(IMGFIL, out var imageFileName) && !string.IsNullOrEmpty(IMGDAT))
                     {
                         var data = ConvertHexStringToByteArray(IMGDAT);
-                        if (await FileUtil.SaveAsset(profile, IMGFIL, data))
+                        if (await FileUtil.SaveAsset(profile, imageFileName, data))
                         {
-                            displayItems.Add(new ImageDisplayItem(IMGFIL, profile, IMGFIL, true)
+                            displayItems.Add(new ImageDisplayItem(imageFileName, profile, imageFileName, true)
                             {
                                 X = ITMX,
                                 Y = ITMY,

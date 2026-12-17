@@ -382,15 +382,28 @@ namespace InfoPanel
 
             base.OnStartup(e);
 
-            var updateFilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfoPanel", "updates", "InfoPanelSetup.exe");
-
-            if (File.Exists(updateFilePath))
+            /*
+             Clean up leftover update installers from a previous self-update.
+             LocalAppData is the legacy location used by older versions; the updater now downloads into the
+             installation directory instead, because it is admin-write only and a non-elevated process cannot swap
+             the installer before the elevated app launches it.
+            */
+            var updateFilePaths = new[]
             {
-                try
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfoPanel", "updates", "InfoPanelSetup.exe"),
+                Path.Combine(AppContext.BaseDirectory, "updates", "InfoPanelSetup.exe")
+            };
+
+            foreach (var updateFilePath in updateFilePaths)
+            {
+                if (File.Exists(updateFilePath))
                 {
-                    File.Delete(updateFilePath);
+                    try
+                    {
+                        File.Delete(updateFilePath);
+                    }
+                    catch { }
                 }
-                catch { }
             }
 
             await _host.StartAsync();

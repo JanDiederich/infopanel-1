@@ -5,6 +5,7 @@ using Serilog;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -249,34 +250,39 @@ namespace InfoPanel.Views.Pages
                 ViewModel.DownloadInProgress = true;
                 ViewModel.DownloadProgress = 0;
 
-                var cts = new CancellationTokenSource();
-                IProgress<DownloadProgressArgs> progressReporter = new Progress<DownloadProgressArgs>(args =>
+                // Log failures and restore progress state if downloading or launching the installer fails.
+                try
                 {
-                    ViewModel.DownloadProgress = args.PercentComplete;
-                    ViewModel.DownloadStatus = $"{FormatBytes(args.BytesReceived)} / {FormatBytes(args.TotalBytes)} ({args.PercentComplete:F0}%)";
-                });
-
-                using (var stream = await DownloadStreamWithProgressAsync(url, cts.Token, progressReporter))
-                {
-                    try
+                    using var cts = new CancellationTokenSource();
+                    IProgress<DownloadProgressArgs> progressReporter = new Progress<DownloadProgressArgs>(args =>
                     {
-                        var downloadPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InfoPanel", "updates");
-                        if (!Directory.Exists(downloadPath))
-                        {
-                            Directory.CreateDirectory(downloadPath);
-                        }
+                        ViewModel.DownloadProgress = args.PercentComplete;
+                        ViewModel.DownloadStatus = $"{FormatBytes(args.BytesReceived)} / {FormatBytes(args.TotalBytes)} ({args.PercentComplete:F0}%)";
+                    });
 
-                        var filePath = Path.Combine(downloadPath, "InfoPanelSetup.exe");
+                    using var stream = await DownloadStreamWithProgressAsync(url, cts.Token, progressReporter);
+                    // Keep the downloaded installer in the protected installation tree to prevent user-level replacement.
+                    var downloadPath = Path.Combine(AppContext.BaseDirectory, "updates");
+                    Directory.CreateDirectory(downloadPath);
+                    var filePath = Path.Combine(downloadPath, "InfoPanelSetup.exe");
 
-                        SaveStreamToFile(stream, filePath);
+                    SaveStreamToFile(stream, filePath);
 
-                        Process.Start(filePath);
-                        Environment.Exit(0);
-                    }
-                    catch { }
+                    // Launch this exact installer path without shell protocol or file-association resolution.
+                    Process.Start(new ProcessStartInfo(filePath) { UseShellExecute = false });
+                    Environment.Exit(0);
                 }
-
-                ViewModel.DownloadInProgress = false;
+                catch (Exception ex)
+                {
+                    // Preserve details in the log while showing a non-technical status in the UI.
+                    Logger.Warning(ex, "Failed to download or launch the update");
+                    ViewModel.DownloadStatus = "Update download failed.";
+                }
+                finally
+                {
+                    // Clear the busy state after any attempt that returns control to the page.
+                    ViewModel.DownloadInProgress = false;
+                }
             }
         }
 
@@ -290,37 +296,96 @@ namespace InfoPanel.Views.Pages
 
         public static async Task<Stream> DownloadStreamWithProgressAsync(string url, CancellationToken cancellationToken, IProgress<DownloadProgressArgs> progessReporter)
         {
-            using var httpClient = new HttpClient();
-            using var response = await httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
+            // Validate the API-provided URL before making any network request.
+            var requestUri = ValidateDownloadUri(url);
+            // Handle redirects explicitly so every destination can be checked against the host allowlist.
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var httpClient = new HttpClient(handler);
 
-            using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            var receivedBytes = 0;
-            var buffer = new byte[4096];
-            var totalBytes = Convert.ToDouble(response.Content.Headers.ContentLength);
-
-            var memStream = new MemoryStream();
-
-            while (true)
+            for (var redirectCount = 0; ; redirectCount++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                int bytesRead = await stream.ReadAsync(buffer, cancellationToken);
-
-                await memStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
-
-                if (bytesRead == 0)
+                using var response = await httpClient.GetAsync(requestUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (IsRedirect(response.StatusCode))
                 {
-                    break;
+                    // Do not follow unbounded redirects or redirect to a non-HTTPS/untrusted host.
+                    if (redirectCount >= 10 || response.Headers.Location == null
+                        || !Uri.TryCreate(requestUri, response.Headers.Location, out var redirectUri)
+                        || !IsAllowedDownloadUri(redirectUri))
+                    {
+                        throw new InvalidOperationException("The update server returned an invalid redirect.");
+                    }
+
+                    requestUri = redirectUri;
+                    continue;
                 }
-                receivedBytes += bytesRead;
 
-                var args = new DownloadProgressArgs(receivedBytes, totalBytes);
-                progessReporter.Report(args);
+                response.EnsureSuccessStatusCode();
+                // Confirm the final response URI remains trusted before accepting the downloaded installer bytes.
+                if (response.RequestMessage?.RequestUri is not Uri finalUri || !IsAllowedDownloadUri(finalUri))
+                    throw new InvalidOperationException("The update download ended at an untrusted URL.");
+
+                using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                var receivedBytes = 0;
+                var buffer = new byte[4096];
+                var totalBytes = Convert.ToDouble(response.Content.Headers.ContentLength);
+                var memStream = new MemoryStream();
+
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var bytesRead = await stream.ReadAsync(buffer, cancellationToken);
+                    if (bytesRead == 0)
+                        break;
+
+                    await memStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                    receivedBytes += bytesRead;
+
+                    var args = new DownloadProgressArgs(receivedBytes, totalBytes);
+                    progessReporter.Report(args);
+                }
+
+                memStream.Position = 0;
+                return memStream;
             }
+        }
 
-            memStream.Position = 0;
-            return memStream;
+        /// <summary>
+        /// Parses an update URL and rejects it unless it targets an allowed HTTPS endpoint.
+        /// </summary>
+        private static Uri ValidateDownloadUri(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsAllowedDownloadUri(uri))
+                throw new InvalidOperationException("The update URL is not trusted.");
+
+            return uri;
+        }
+
+        /// <summary>
+        /// Checks that a URI uses HTTPS on the default port and belongs to an approved update host.
+        /// </summary>
+        private static bool IsAllowedDownloadUri(Uri uri)
+        {
+            if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort)
+                return false;
+
+            var host = uri.Host;
+            return host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                   || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+                   || host.Equals("infopanel.net", StringComparison.OrdinalIgnoreCase)
+                   || host.EndsWith(".infopanel.net", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Identifies HTTP response status codes that require explicit redirect validation.
+        /// </summary>
+        private static bool IsRedirect(HttpStatusCode statusCode)
+        {
+            return statusCode is HttpStatusCode.MovedPermanently
+                or HttpStatusCode.Redirect
+                or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect
+                or HttpStatusCode.PermanentRedirect;
         }
 
         private static string FormatBytes(double bytes)

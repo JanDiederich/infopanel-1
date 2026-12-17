@@ -1128,6 +1128,8 @@ namespace InfoPanel
                 displayItemsEntry.ExtractToFile(profilePath, overwrite: true);
 
                 var displayItems = LoadDisplayItemsFromFile(profile);
+                // Imported local image references must not read arbitrary local or network paths.
+                SanitizeImportedDisplayItems(displayItems);
                 foreach (var displayItem in displayItems)
                 {
                     if (displayItem is SensorDisplayItem sensorDisplayItem && sensorDisplayItem.SensorType == Enums.SensorType.HwInfo)
@@ -1209,8 +1211,23 @@ namespace InfoPanel
                     Directory.CreateDirectory(assetFolder);
                 foreach (var asset in assets)
                 {
-                    var assetPath = Path.Combine(assetFolder, asset.Name);
-                    asset.ExtractToFile(assetPath, overwrite: true);
+                    // ZIP entry names are untrusted; extract only safe filenames within this profile's asset folder.
+                    if (!FileUtil.TryGetSafeAssetFileName(asset.Name, out var assetFileName)
+                        || !FileUtil.TryResolveAssetPath(assetFolder, assetFileName, out var assetPath))
+                    {
+                        Logger.Warning("Skipping invalid asset path {AssetName} while importing profile", asset.FullName);
+                        continue;
+                    }
+
+                    try
+                    {
+                        // Skip an individual unreadable asset without discarding the rest of the imported profile.
+                        asset.ExtractToFile(assetPath, overwrite: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Warning(ex, "Skipping profile asset {AssetName}", asset.FullName);
+                    }
                 }
 
                 ConfigModel.Instance.AddProfile(profile);
@@ -1222,6 +1239,45 @@ namespace InfoPanel
                 Logger.Warning(ex, "Failed to import profile from {FileName}", fileName);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Sanitizes local image references throughout imported display items, including nested groups and gauges.
+        /// </summary>
+        private static void SanitizeImportedDisplayItems(IEnumerable<DisplayItem> displayItems)
+        {
+            foreach (var displayItem in displayItems)
+            {
+                if (displayItem is GroupDisplayItem groupDisplayItem)
+                    SanitizeImportedDisplayItems(groupDisplayItem.DisplayItems);
+
+                if (displayItem is GaugeDisplayItem gaugeDisplayItem)
+                {
+                    foreach (var image in gaugeDisplayItem.Images)
+                        SanitizeImportedImage(image);
+                }
+
+                if (displayItem is ImageDisplayItem imageDisplayItem)
+                    SanitizeImportedImage(imageDisplayItem);
+            }
+        }
+
+        /// <summary>
+        /// Keeps imported file images relative to the profile assets and clears absolute or unsafe paths.
+        /// </summary>
+        private static void SanitizeImportedImage(ImageDisplayItem imageDisplayItem)
+        {
+            if (imageDisplayItem.Type != ImageDisplayItem.ImageType.FILE)
+                return;
+
+            if (!imageDisplayItem.RelativePath
+                || !FileUtil.TryGetSafeAssetFileName(imageDisplayItem.FilePath, out var safeFileName))
+            {
+                imageDisplayItem.FilePath = null;
+                return;
+            }
+
+            imageDisplayItem.FilePath = safeFileName;
         }
 
         /// <summary>

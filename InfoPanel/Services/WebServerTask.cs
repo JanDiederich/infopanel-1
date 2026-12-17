@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using SkiaSharp;
 using System;
+using System.Collections.Generic;
+using System.Net;
 using Serilog;
 using System.IO;
 using System.Text;
@@ -15,8 +17,13 @@ namespace InfoPanel
     {
         private static readonly ILogger Logger = Log.ForContext<WebServerTask>();
         private static readonly Lazy<WebServerTask> _instance = new(() => new WebServerTask());
+        // Accept local machine names and IP literals while rejecting attacker-controlled Host values.
+        private static readonly HashSet<string> MachineHostNames = GetMachineHostNames();
 
         public static WebServerTask Instance => _instance.Value;
+
+        // Serialize expensive panel renders so concurrent image requests cannot multiply resource use.
+        private readonly SemaphoreSlim _renderSemaphore = new(1, 1);
 
         protected async override Task DoWorkAsync(CancellationToken token)
         {
@@ -26,18 +33,30 @@ namespace InfoPanel
             {
                 var builder = WebApplication.CreateBuilder();
                 var _webApplication = builder.Build();
+                // Also allow this configured address in Host headers when the server is LAN-bound.
+                var listenIp = ConfigModel.Instance.Settings.WebServerListenIp;
 
                 _webApplication.Use(async (context, next) =>
                 {
+                    // Restrict Host values to prevent a browser from using DNS rebinding to reach the local server.
+                    if (!IsAllowedHost(context.Request.Host.Host, listenIp))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        await context.Response.WriteAsync("Invalid Host header.");
+                        return;
+                    }
+
                     context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate, max-age=0";
                     context.Response.Headers.Pragma = "no-cache";
                     context.Response.Headers.Expires = "-1";
                     context.Response.Headers.Vary = "*";
+                    // Prevent browsers from interpreting responses as a different content type.
+                    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
 
                     await next.Invoke();
                 });
 
-                _webApplication.Urls.Add($"http://{ConfigModel.Instance.Settings.WebServerListenIp}:{ConfigModel.Instance.Settings.WebServerListenPort}");
+                _webApplication.Urls.Add($"http://{listenIp}:{ConfigModel.Instance.Settings.WebServerListenPort}");
 
                 _webApplication.MapGet("/", async context =>
                 {
@@ -283,6 +302,14 @@ namespace InfoPanel
 
                 _webApplication.MapGet("/{id}", async context =>
                 {
+                    // Validate both bounds before using a route id to index the profile collection.
+                    if (!int.TryParse(context.Request.RouteValues["id"]?.ToString(), out var id)
+                        || id < 0 || id >= ConfigModel.Instance.Profiles.Count)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        return;
+                    }
+
                     var filePath = "index.html";
                     var content = await File.ReadAllTextAsync(filePath, Encoding.UTF8);
                     content = content.Replace("{{REFRESH_RATE}}", $"{ConfigModel.Instance.Settings.WebServerRefreshRate}");
@@ -292,16 +319,27 @@ namespace InfoPanel
 
                 _webApplication.MapGet("/{id}/image", async context =>
                 {
-                    if (int.TryParse(context.Request.RouteValues["id"]?.ToString(), out int id) && id < ConfigModel.Instance.Profiles.Count)
+                    // Reject negative ids as well as ids beyond the available profiles before indexing the collection.
+                    if (int.TryParse(context.Request.RouteValues["id"]?.ToString(), out int id)
+                        && id >= 0 && id < ConfigModel.Instance.Profiles.Count)
                     {
                         Logger.Debug("WebServer: Serving image for profile {ProfileId}", id);
                         var profile = ConfigModel.Instance.Profiles[id];
 
-                        using var bitmap = PanelDrawTask.RenderSK(profile, false);
-                        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+                        // Queue render work and cancel a waiting request if its client disconnects.
+                        await _renderSemaphore.WaitAsync(context.RequestAborted);
+                        try
+                        {
+                            using var bitmap = PanelDrawTask.RenderSK(profile, false);
+                            using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
 
-                        context.Response.ContentType = "image/png";
-                        await context.Response.Body.WriteAsync(data.ToArray());
+                            context.Response.ContentType = "image/png";
+                            await context.Response.Body.WriteAsync(data.ToArray(), context.RequestAborted);
+                        }
+                        finally
+                        {
+                            _renderSemaphore.Release();
+                        }
                     }
                     else
                     {
@@ -322,6 +360,44 @@ namespace InfoPanel
             {
 
             }
+        }
+
+        /// <summary>
+        /// Allows IP literals, localhost, the configured listen address, and known local machine hostnames.
+        /// </summary>
+        private static bool IsAllowedHost(string host, string configuredListenIp)
+        {
+            host = host.TrimEnd('.');
+            return IPAddress.TryParse(host, out _)
+                   || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                   || host.Equals(configuredListenIp, StringComparison.OrdinalIgnoreCase)
+                   || MachineHostNames.Contains(host);
+        }
+
+        /// <summary>
+        /// Collects the local machine's short and fully qualified hostnames for Host-header validation.
+        /// </summary>
+        private static HashSet<string> GetMachineHostNames()
+        {
+            var hostNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                Environment.MachineName,
+                Dns.GetHostName()
+            };
+
+            try
+            {
+                var hostEntry = Dns.GetHostEntry(Dns.GetHostName());
+                hostNames.Add(hostEntry.HostName.TrimEnd('.'));
+                foreach (var alias in hostEntry.Aliases)
+                    hostNames.Add(alias.TrimEnd('.'));
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(ex, "Unable to resolve the machine FQDN for web server host filtering");
+            }
+
+            return hostNames;
         }
     }
 }
