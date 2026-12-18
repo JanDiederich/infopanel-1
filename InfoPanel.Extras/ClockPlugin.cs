@@ -70,6 +70,7 @@ namespace InfoPanel.Extras
         private const string SyncCommand = "w32tm";
         private const string SyncParameter = "/resync";
 
+        private readonly object _renderLock = new();
         private readonly ClockPaint _clockPaint = new();
         private readonly AnalogClockColors _analogClockColors = new();
 
@@ -89,6 +90,8 @@ namespace InfoPanel.Extras
 
         private const string AnalogClockImageId = "analog-clock";
         private IPluginImageWriter? _analogClockImageWriter;
+        private SKBitmap? _cachedClockFace;
+        private ClockFaceCacheKey? _cachedClockFaceKey;
         private double _lineThickness = 1.0;
         private bool _syncClockOnStartup;
         private bool _startupSyncAttempted;
@@ -100,6 +103,16 @@ namespace InfoPanel.Extras
             FinishedWithFailure,
         }
         private StartupSyncState? _startupSyncState;
+
+        private readonly record struct ClockFaceCacheKey(
+            int Width,
+            int Height,
+            float LineThickness,
+            string MajorForeground,
+            string MinorForeground,
+            string HourHand,
+            string MinuteHand,
+            string SecondHand);
 
         public IReadOnlyList<PluginImageDescriptor> ImageDescriptors { get; } =
         [
@@ -176,37 +189,46 @@ namespace InfoPanel.Extras
 
         public void ApplyConfig(string key, object? value)
         {
-            switch (key)
+            var startSync = false;
+            lock (_renderLock)
             {
-                case LineThicknessKey:
+                switch (key)
                 {
-                    var parsed = value switch
+                    case LineThicknessKey:
                     {
-                        double d => d,
-                        float f => f,
-                        decimal m => (double)m,
-                        int i => i,
-                        long l => l,
-                        _ => double.TryParse(value?.ToString(), CultureInfo.InvariantCulture, out var fallback)
-                            ? fallback
-                            : _lineThickness
-                    };
-                    _lineThickness = Math.Clamp(parsed, LineThicknessMin, LineThicknessMax);
-                }
-                    break;
-                case SyncClockOnStartupKey:
-                {
-                    _syncClockOnStartup = value switch
+                        var parsed = value switch
+                        {
+                            double d => d,
+                            float f => f,
+                            decimal m => (double)m,
+                            int i => i,
+                            long l => l,
+                            _ => double.TryParse(value?.ToString(), CultureInfo.InvariantCulture, out var fallback)
+                                ? fallback
+                                : _lineThickness
+                        };
+                        _lineThickness = Math.Clamp(parsed, LineThicknessMin, LineThicknessMax);
+                    }
+                        break;
+                    case SyncClockOnStartupKey:
                     {
-                        bool b => b,
-                        _ => bool.TryParse(value?.ToString(), out var parsed) && parsed
-                    };
-                    _ = TrySyncClockOnStartup();
+                        _syncClockOnStartup = value switch
+                        {
+                            bool b => b,
+                            _ => bool.TryParse(value?.ToString(), out var parsed) && parsed
+                        };
+                        startSync = true;
+                    }
+                        break;
+                    default:
+                        ApplyAnalogClockColor(key, value);
+                        break;
                 }
-                    break;
-                default:
-                    ApplyAnalogClockColor(key, value);
-                    break;
+            }
+
+            if (startSync)
+            {
+                _ = TrySyncClockOnStartup();
             }
         }
 
@@ -241,8 +263,11 @@ namespace InfoPanel.Extras
 
         public override void Initialize()
         {
-            _startupSyncAttempted = false;
-            _startupWindowOpen = true;
+            lock (_renderLock)
+            {
+                _startupSyncAttempted = false;
+                _startupWindowOpen = true;
+            }
 
             _ = TrySyncClockOnStartup();
         }
@@ -263,16 +288,24 @@ namespace InfoPanel.Extras
 
         public override void Close()
         {
+            lock (_renderLock)
+            {
+                _analogClockImageWriter = null;
+                DisposeCachedClockFace();
+            }
         }
 
         private async Task TrySyncClockOnStartup()
         {
-            if (_startupSyncAttempted || !_syncClockOnStartup || !_startupWindowOpen)
+            lock (_renderLock)
             {
-                return;
-            }
+                if (_startupSyncAttempted || !_syncClockOnStartup || !_startupWindowOpen)
+                {
+                    return;
+                }
 
-            _startupSyncAttempted = true;
+                _startupSyncAttempted = true;
+            }
 
             try
             {
@@ -284,7 +317,10 @@ namespace InfoPanel.Extras
                     {
                         Logger.Information("Clock startup sync completed successfully via {FileName} {Arguments}. Message={Message}",
                             SyncCommand, SyncParameter, run.Output?.Trim());
-                        _startupSyncState = StartupSyncState.FinishedWithSuccess;
+                        lock (_renderLock)
+                        {
+                            _startupSyncState = StartupSyncState.FinishedWithSuccess;
+                        }
                         return;
                     }
 
@@ -317,7 +353,10 @@ namespace InfoPanel.Extras
             {
                 Logger.Warning(ex, "Clock startup sync failed unexpectedly.");
             }
-            _startupSyncState = StartupSyncState.FinishedWithFailure;
+            lock (_renderLock)
+            {
+                _startupSyncState = StartupSyncState.FinishedWithFailure;
+            }
         }
 
         private static void LogSyncFailure(RunResult result)
@@ -401,7 +440,10 @@ namespace InfoPanel.Extras
 
         public override void Update()
         {
-            _startupWindowOpen = false;
+            lock (_renderLock)
+            {
+                _startupWindowOpen = false;
+            }
 
             var now = DateTime.Now;
 
@@ -428,7 +470,14 @@ namespace InfoPanel.Extras
         public void OnImageBuffersReady(IReadOnlyDictionary<string, IPluginImageWriter> writers)
         {
             writers.TryGetValue(AnalogClockImageId, out var writer);
-            _analogClockImageWriter = writer;
+            lock (_renderLock)
+            {
+                if (!ReferenceEquals(_analogClockImageWriter, writer))
+                {
+                    DisposeCachedClockFace();
+                    _analogClockImageWriter = writer;
+                }
+            }
         }
 
         private const string ClockDesyncResourceName =
@@ -477,75 +526,159 @@ namespace InfoPanel.Extras
 
         private void DrawAnalogClock(DateTime now)
         {
-            var writer = _analogClockImageWriter;
-            if (writer == null)
+            IPluginImageWriter? writer;
+            int width;
+            int height;
+            bool showSyncIndicator;
+            lock (_renderLock)
+            {
+                writer = _analogClockImageWriter;
+                if (writer == null)
+                {
+                    return;
+                }
+
+                width = writer.Bitmap.Width;
+                height = writer.Bitmap.Height;
+                showSyncIndicator = _syncClockOnStartup
+                                    && _startupSyncState != StartupSyncState.FinishedWithSuccess
+                                    && (_startupSyncState == StartupSyncState.FinishedWithFailure
+                                        || now.Second % 2 == 0);
+            }
+
+            var syncPicture = showSyncIndicator ? ClockDesyncPicture.Value : null;
+            var syncOverlayLeft = 0;
+            var syncOverlayTop = 0;
+            var syncOverlay = syncPicture == null
+                ? null
+                : CreateSyncIndicatorOverlay(syncPicture, width, height, out syncOverlayLeft, out syncOverlayTop);
+
+            try
+            {
+                lock (_renderLock)
+                {
+                    if (!ReferenceEquals(_analogClockImageWriter, writer))
+                    {
+                        return;
+                    }
+
+                    var bitmap = writer.Bitmap;
+                    if (bitmap.Width != width || bitmap.Height != height)
+                    {
+                        return;
+                    }
+
+                    using var canvas = new SKCanvas(bitmap);
+                    canvas.Clear(SKColors.Transparent);
+
+                    var cx = width / 2f;
+                    var cy = height / 2f;
+                    var radius = MathF.Min(width, height) * 0.46f;
+
+                    var cacheKey = new ClockFaceCacheKey(width, height, (float)_lineThickness,
+                        _analogClockColors.MajorForeground, _analogClockColors.MinorForeground,
+                        _analogClockColors.HourHand, _analogClockColors.MinuteHand, _analogClockColors.SecondHand);
+                    EnsureClockFaceCache(bitmap, cacheKey, cx, cy, radius);
+                    canvas.DrawBitmap(_cachedClockFace!, 0, 0);
+
+                    if (syncOverlay != null)
+                    {
+                        canvas.DrawBitmap(syncOverlay, syncOverlayLeft, syncOverlayTop);
+                    }
+
+                    var center = new SKPoint(cx, cy);
+
+                    var second = now.Second; // + (now.Millisecond / 1000f);
+                    var minute = now.Minute + (second / 60f);
+                    var hour = (now.Hour % 12) + (minute / 60f);
+
+                    DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.55f, (hour * 30f) - 90f),
+                        _clockPaint._hourHandPaint);
+                    DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.75f, (minute * 6f) - 90f),
+                        _clockPaint._minuteHandPaint);
+                    DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.82f, (second * 6f) - 90f),
+                        _clockPaint._secondHandPaint);
+
+                    writer.Invalidate();
+                }
+            }
+            finally
+            {
+                syncOverlay?.Dispose();
+            }
+        }
+
+        private static SKBitmap? CreateSyncIndicatorOverlay(SKPicture picture, int width, int height,
+            out int left, out int top)
+        {
+            var svgBounds = picture.CullRect;
+            var minImageSize = Math.Min(width, height);
+            // Scale the SVG to fit within 1 / 6th of the minimum image size.
+            var targetSvgSize = minImageSize / 6f;
+            var maxSvgSize = Math.Max(svgBounds.Width, svgBounds.Height);
+
+            var scale = targetSvgSize / maxSvgSize;
+            var matrix = SKMatrix.CreateScale(scale, scale);
+            var center = new SKPoint(width / 2f, height / 2f);
+            var radius = minImageSize * 0.46f;
+            var syncMissingEndpoint = GetHandEndpoint(center, radius * 0.5f, 0f);
+            matrix = SKMatrix.Concat(matrix,
+                SKMatrix.CreateTranslation(syncMissingEndpoint.X - minImageSize / 24f,
+                    syncMissingEndpoint.Y
+                ));
+
+            var mappedBounds = matrix.MapRect(svgBounds);
+            left = Math.Max(0, (int)MathF.Floor(mappedBounds.Left));
+            top = Math.Max(0, (int)MathF.Floor(mappedBounds.Top));
+            var right = Math.Min(width, (int)MathF.Ceiling(mappedBounds.Right));
+            var bottom = Math.Min(height, (int)MathF.Ceiling(mappedBounds.Bottom));
+            if (right <= left || bottom <= top)
+            {
+                return null;
+            }
+
+            var overlay = new SKBitmap(right - left, bottom - top, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using (var canvas = new SKCanvas(overlay))
+            {
+                canvas.Clear(SKColors.Transparent);
+                canvas.Translate(-left, -top);
+                canvas.DrawPicture(picture, in matrix);
+            }
+
+            return overlay;
+        }
+
+        private void EnsureClockFaceCache(SKBitmap targetBitmap, ClockFaceCacheKey cacheKey,
+            float cx, float cy, float radius)
+        {
+            if (_cachedClockFace != null && _cachedClockFaceKey == cacheKey)
             {
                 return;
             }
 
-            var bitmap = writer.Bitmap;
-            using var canvas = new SKCanvas(bitmap);
-            canvas.Clear(SKColors.Transparent);
+            _clockPaint.UpdatePaint(radius, cacheKey.LineThickness, _analogClockColors);
 
-            var width = bitmap.Width;
-            var height = bitmap.Height;
-            var cx = width / 2f;
-            var cy = height / 2f;
-            var radius = MathF.Min(width, height) * 0.46f;
-
-            _clockPaint.UpdatePaint(radius, (float)_lineThickness, _analogClockColors);
-
-            canvas.DrawCircle(cx, cy, radius, _clockPaint._faceStroke);
-
-            Draw60Ticks(canvas, cx, cy, radius);
-            Draw12HourMarks(canvas, cx, cy, radius);
-
-            var center = new SKPoint(cx, cy);
-
-            /*
-             * Draw the ClockDesync.svg, to indicate that the clock is not yet synchronized on startup.
-             *
-             * States:
-             * - Never shows when no syncing is enabled at all.
-             * - Shows blinking every second, when syncing is enabled, but not finished yet.
-             * - Shows permanently when syncing is enabled, but failed after all retry attempts.
-             * - Vanishes, when syncing is enabled, after it finished successfully.
-             */
-            if (_syncClockOnStartup
-                && _startupSyncState != StartupSyncState.FinishedWithSuccess
-                && (_startupSyncState == StartupSyncState.FinishedWithFailure
-                    || now.Second % 2 == 0)
-                && ClockDesyncPicture.Value is { } picture)
+            var newClockFace = new SKBitmap(targetBitmap.Info);
+            using (var canvas = new SKCanvas(newClockFace))
             {
-                var svgBounds = picture.CullRect;
-                var minImageSize = Math.Min(width, height);
-                // Scale the SVG to fit within 1 / 6th of the minimum image size.
-                var targetSvgSize = minImageSize / 6f;
-                var maxSvgSize = Math.Max(svgBounds.Width, svgBounds.Height);
+                canvas.Clear(SKColors.Transparent);
+                canvas.DrawCircle(cx, cy, radius, _clockPaint._faceStroke);
+                Draw60Ticks(canvas, cx, cy, radius);
+                Draw12HourMarks(canvas, cx, cy, radius);
 
-                var scale = targetSvgSize / maxSvgSize;
-                var matrix = SKMatrix.CreateScale(scale, scale);
-                var syncMissingEndpoint = GetHandEndpoint(center, radius * 0.5f, 0f);
-                matrix = SKMatrix.Concat(matrix,
-                    SKMatrix.CreateTranslation(syncMissingEndpoint.X - minImageSize / 24f,
-                        syncMissingEndpoint.Y
-                    ));
-                canvas.DrawPicture(picture, in matrix);
+                canvas.DrawCircle(cx, cy, radius * 0.045f, _clockPaint._centerDotPaint);
             }
 
-            var second = now.Second; // + (now.Millisecond / 1000f);
-            var minute = now.Minute + (second / 60f);
-            var hour = (now.Hour % 12) + (minute / 60f);
+            DisposeCachedClockFace();
+            _cachedClockFace = newClockFace;
+            _cachedClockFaceKey = cacheKey;
+        }
 
-            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.55f, (hour * 30f) - 90f),
-                _clockPaint._hourHandPaint);
-            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.75f, (minute * 6f) - 90f),
-                _clockPaint._minuteHandPaint);
-            DrawHand(canvas, center, GetHandEndpoint(center, radius * 0.82f, (second * 6f) - 90f),
-                _clockPaint._secondHandPaint);
-
-            canvas.DrawCircle(cx, cy, radius * 0.045f, _clockPaint._centerDotPaint);
-            writer.Invalidate();
+        private void DisposeCachedClockFace()
+        {
+            _cachedClockFace?.Dispose();
+            _cachedClockFace = null;
+            _cachedClockFaceKey = null;
         }
 
         private void Draw60Ticks(SKCanvas canvas, float cx, float cy, float radius)
